@@ -1,0 +1,19 @@
+name: NosmiAC
+version: 1.0
+main: ru.nosmiworld.NosmiAC
+api-version: '1.21'
+author: Nosmiworld
+commands:
+  nosmiac:
+    description: Управление античитом NosmiAC
+    permission: nosmiac.admin
+permissions:
+  nosmiac.bypass:
+    description: Иммунитет от проверок NosmiAC
+    default: op
+  nosmiac.alerts:
+    description: Просмотр алертов античита
+    default: op
+  nosmiac.admin:
+    description: Управление NosmiAC
+    default: op
