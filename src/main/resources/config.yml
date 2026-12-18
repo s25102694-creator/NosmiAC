@@ -1,0 +1,32 @@
+# Настройки проверок
+checks:
+  reach:
+    enabled: true
+    max-distance: 3.55 # Жесткий лимит 3.5 блока (с минимальным допуском на хитбокс)
+    max-vl: 5
+  wallhit:
+    enabled: true
+    max-vl: 4
+  airstuck:
+    enabled: true
+    max-air-ticks: 28 # Сколько тиков игрок может висеть без движения по Y в воздухе
+    max-vl: 5
+  aim:
+    enabled: true
+    max-angle: 65.0 # Максимальный угол удара (удар спиной/боком)
+    combo-freeze-threshold: 6 # После скольких идеальных ударов подряд начинать микро-фризить
+    max-vl: 8
+
+# Наказание и анимация HolyWorld
+punishment:
+  # Команда бана (подставь свою, например: tempban %player% 3d 1.0 [NOSMIAC])
+  ban-command: "tempban %player% 3d 1.0 [NOSMIAC]"
+  broadcast:
+    - ""
+    - "&#FF0055&l[NosmiAC] &fИгрок &#FFAA00%player% &fбыл заблокирован на &#FF00553 дня&f!"
+    - "&#FF0055&l[NosmiAC] &fПричина: &#FF55551.0 [NOSMIAC] &8(%check%)"
+    - ""
+
+messages:
+  alert: "&#FF0055[NosmiAC] &fИгрок &#FFAA00%player% &7провалил проверку &#FF5555%check% &8(&fVL: &#FFAA00%vl%/%max%&8)"
+  reloaded: "&#00FF80[NosmiAC] &fКонфигурация перезагружена!"
