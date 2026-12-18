@@ -1,25 +1,31 @@
-# Настройки проверок
 checks:
   reach:
     enabled: true
-    max-distance: 3.55 # Жесткий лимит 3.5 блока (с минимальным допуском на хитбокс)
-    max-vl: 5
+    max-distance: 3.55
+    max-vl: 4
   wallhit:
     enabled: true
-    max-vl: 4
+    max-vl: 3
   airstuck:
     enabled: true
-    max-air-ticks: 28 # Сколько тиков игрок может висеть без движения по Y в воздухе
-    max-vl: 5
-  aim:
+    max-air-ticks: 22
+    max-vl: 4
+  noslow:
     enabled: true
-    max-angle: 65.0 # Максимальный угол удара (удар спиной/боком)
-    combo-freeze-threshold: 6 # После скольких идеальных ударов подряд начинать микро-фризить
-    max-vl: 8
+    max-speed-while-using: 0.16 # Максимальная скорость при еде/щите/луке
+    max-vl: 5
+  backtrack:
+    enabled: true
+    max-history-dist: 4.1 # Если бьет по позиции, где цели уже нет
+    max-vl: 5
+  killaura:
+    enabled: true
+    max-angle: 60.0
+    multiaura-ms: 150 # Удар по 2 разным целям быстрее чем за 150 мс
+    aimlock-streak: 5 # Серия идеальных попаданий для микро-фриза и флага
+    max-vl: 7
 
-# Наказание и анимация HolyWorld
 punishment:
-  # Команда бана (подставь свою, например: tempban %player% 3d 1.0 [NOSMIAC])
   ban-command: "tempban %player% 3d 1.0 [NOSMIAC]"
   broadcast:
     - ""
@@ -28,5 +34,5 @@ punishment:
     - ""
 
 messages:
-  alert: "&#FF0055[NosmiAC] &fИгрок &#FFAA00%player% &7провалил проверку &#FF5555%check% &8(&fVL: &#FFAA00%vl%/%max%&8)"
-  reloaded: "&#00FF80[NosmiAC] &fКонфигурация перезагружена!"
+  alert: "&#FF0055&l[NosmiAC] &fИгрок &#FFAA00%player% &7детектится на &#FF3333%check% &8(&f%info%&8) &7[&#FFAA00%vl%/%max%&7]"
+  reloaded: "&#00FF80[NosmiAC] &fКонфигурация v2.0 перезагружена!"
