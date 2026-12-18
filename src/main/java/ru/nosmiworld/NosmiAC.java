@@ -32,8 +32,12 @@ public class NosmiAC extends JavaPlugin implements Listener {
 
     private final Map<UUID, Map<String, Integer>> violations = new ConcurrentHashMap<>();
     private final Map<UUID, Integer> airStuckTicks = new ConcurrentHashMap<>();
-    private final Map<UUID, Integer> perfectHits = new ConcurrentHashMap<>();
+    private final Map<UUID, Integer> aimStreak = new ConcurrentHashMap<>();
     private final Map<UUID, Float> lastYaw = new ConcurrentHashMap<>();
+    private final Map<UUID, Double> lastDeltaYaw = new ConcurrentHashMap<>();
+    private final Map<UUID, UUID> lastTarget = new ConcurrentHashMap<>();
+    private final Map<UUID, Long> lastHitTime = new ConcurrentHashMap<>();
+    private final Map<UUID, Deque<Location>> locationHistory = new ConcurrentHashMap<>();
     private final Set<UUID> punishing = ConcurrentHashMap.newKeySet();
 
     private static final Pattern HEX_PATTERN = Pattern.compile("&#([A-Fa-f0-9]{6})");
@@ -42,7 +46,17 @@ public class NosmiAC extends JavaPlugin implements Listener {
     public void onEnable() {
         saveDefaultConfig();
         Bukkit.getPluginManager().registerEvents(this, this);
-        getLogger().info("NosmiAC v1.0 успешно запущен!");
+
+        // Запись истории позиций игроков для детекта Backtrack
+        Bukkit.getScheduler().runTaskTimer(this, () -> {
+            for (Player p : Bukkit.getOnlinePlayers()) {
+                Deque<Location> history = locationHistory.computeIfAbsent(p.getUniqueId(), k -> new ArrayDeque<>());
+                history.addLast(p.getLocation().clone());
+                if (history.size() > 20) history.removeFirst();
+            }
+        }, 1L, 1L);
+
+        getLogger().info("NosmiAC v2.0 (Aggressive Mode) запущен!");
     }
 
     private boolean isExempt(Player p) {
@@ -51,7 +65,6 @@ public class NosmiAC extends JavaPlugin implements Listener {
                 || p.getGameMode() == GameMode.SPECTATOR
                 || punishing.contains(p.getUniqueId());
     }
-
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onCombat(EntityDamageByEntityEvent event) {
         if (!(event.getDamager() instanceof Player attacker)) return;
@@ -59,85 +72,124 @@ public class NosmiAC extends JavaPlugin implements Listener {
         if (isExempt(attacker)) return;
 
         Location eye = attacker.getEyeLocation();
-        BoundingBox box = target.getBoundingBox().expand(0.15);
+        BoundingBox box = target.getBoundingBox().expand(0.12);
+        long now = System.currentTimeMillis();
 
-        // 1. Проверка REACH (> 3.5 блоков)
+        // 1. REACH (> 3.5 блоков) — жестко режем любой дальний удар
         if (getConfig().getBoolean("checks.reach.enabled", true)) {
             double maxDist = getConfig().getDouble("checks.reach.max-distance", 3.55);
             double dist = distanceToBox(eye.toVector(), box);
             if (dist > maxDist) {
                 event.setCancelled(true);
-                flag(attacker, "Reach (" + String.format(Locale.US, "%.2f", dist) + "m)",
-                        getConfig().getInt("checks.reach.max-vl", 5));
+                flag(attacker, "Reach", String.format(Locale.US, "%.2f блоков", dist),
+                        getConfig().getInt("checks.reach.max-vl", 4));
                 return;
             }
         }
 
-        // 2. Проверка WALLHIT (удары через стены)
+        // 2. WALLHIT (Удары через стены)
         if (getConfig().getBoolean("checks.wallhit.enabled", true)) {
             Vector targetCenter = box.getCenter();
             Vector dir = targetCenter.clone().subtract(eye.toVector());
             double len = dir.length();
             if (len > 0.3) {
                 RayTraceResult blockHit = attacker.getWorld().rayTraceBlocks(
-                        eye, dir.normalize(), len - 0.2, FluidCollisionMode.NEVER, true
+                        eye, dir.normalize(), len - 0.15, FluidCollisionMode.NEVER, true
                 );
                 if (blockHit != null && blockHit.getHitBlock() != null && blockHit.getHitBlock().getType().isSolid()) {
                     event.setCancelled(true);
-                    flag(attacker, "WallHit", getConfig().getInt("checks.wallhit.max-vl", 4));
+                    flag(attacker, "WallHit", "через " + blockHit.getHitBlock().getType().name(),
+                            getConfig().getInt("checks.wallhit.max-vl", 3));
                     return;
                 }
             }
         }
 
-        // 3. Жесткая проверка AIM / KILLAURA (угол + резкие снапы + серия попаданий)
-        if (getConfig().getBoolean("checks.aim.enabled", true)) {
+        // 3. BACKTRACK (Удар по старой позиции при заморозке пакетов)
+        if (getConfig().getBoolean("checks.backtrack.enabled", true) && target instanceof Player targetPlayer) {
+            Deque<Location> history = locationHistory.get(targetPlayer.getUniqueId());
+            if (history != null && !history.isEmpty()) {
+                Location oldest = history.peekFirst();
+                double currentDist = eye.distance(targetPlayer.getLocation().add(0, 1.0, 0));
+                double oldDist = eye.distance(oldest.clone().add(0, 1.0, 0));
+                double maxHist = getConfig().getDouble("checks.backtrack.max-history-dist", 4.1);
+
+                // Если текущая дистанция слишком велика или цель резко телепортировалась от точки удара
+                if (currentDist > maxHist && oldDist < 3.4) {
+                    event.setCancelled(true);
+                    flag(attacker, "Backtrack", String.format(Locale.US, "сдвиг %.2fm", currentDist - oldDist),
+                            getConfig().getInt("checks.backtrack.max-vl", 5));
+                    return;
+                }
+            }
+        }
+
+        // 4. KILLAURA & AIMBOT (Угол, MultiAura, Удар во время еды/щита, AimLock)
+        if (getConfig().getBoolean("checks.killaura.enabled", true)) {
+            int maxAuraVl = getConfig().getInt("checks.killaura.max-vl", 7);
+
+            // Удар во время использования предмета (еда, щит, зелье)
+            if (attacker.isHandRaised() || attacker.isBlocking()) {
+                event.setCancelled(true);
+                flag(attacker, "KillAura", "удар во время еды/щита", maxAuraVl);
+                return;
+            }
+
+            // MultiAura (смена цели быстрее 150 мс)
+            UUID prevTarget = lastTarget.get(attacker.getUniqueId());
+            long prevHit = lastHitTime.getOrDefault(attacker.getUniqueId(), 0L);
+            long diffMs = now - prevHit;
+            long multiLimit = getConfig().getLong("checks.killaura.multiaura-ms", 150);
+
+            if (prevTarget != null && !prevTarget.equals(target.getUniqueId()) && diffMs < multiLimit) {
+                event.setCancelled(true);
+                flag(attacker, "MultiAura", diffMs + "мс между целями", maxAuraVl);
+                return;
+            }
+            lastTarget.put(attacker.getUniqueId(), target.getUniqueId());
+            lastHitTime.put(attacker.getUniqueId(), now);
+
+            // Проверка угла обзора
             Vector toTarget = box.getCenter().subtract(eye.toVector()).normalize();
             Vector lookDir = eye.getDirection().normalize();
             double angle = Math.toDegrees(Math.acos(Math.max(-1.0, Math.min(1.0, lookDir.dot(toTarget)))));
+            double maxAngle = getConfig().getDouble("checks.killaura.max-angle", 60.0);
 
-            float prevYaw = lastYaw.getOrDefault(attacker.getUniqueId(), eye.getYaw());
-            float yawDiff = Math.abs(wrapAngle(eye.getYaw() - prevYaw));
-            lastYaw.put(attacker.getUniqueId(), eye.getYaw());
-
-            double maxAngle = getConfig().getDouble("checks.aim.max-angle", 65.0);
             if (angle > maxAngle) {
                 event.setCancelled(true);
-                flag(attacker, "KillAura (Angle)", getConfig().getInt("checks.aim.max-vl", 8));
+                flag(attacker, "KillAura", "угол " + (int) angle + "°", maxAuraVl);
                 return;
             }
 
-            if (yawDiff > 115.0 && angle < 12.0) {
-                event.setCancelled(true);
-                flag(attacker, "AimSnap", getConfig().getInt("checks.aim.max-vl", 8));
-                return;
-            }
+            // Жесткая проверка AimLock (идеальная наводка без человеческого дрожания)
+            float prevYaw = lastYaw.getOrDefault(attacker.getUniqueId(), eye.getYaw());
+            double deltaYaw = Math.abs(wrapAngle(eye.getYaw() - prevYaw));
+            double prevDelta = lastDeltaYaw.getOrDefault(attacker.getUniqueId(), 0.0);
+            lastYaw.put(attacker.getUniqueId(), eye.getYaw());
+            lastDeltaYaw.put(attacker.getUniqueId(), deltaYaw);
 
-            // Подсчет серии точных попаданий и микро-фриз при подозрении
-            if (angle < 15.0) {
-                int streak = perfectHits.getOrDefault(attacker.getUniqueId(), 0) + 1;
-                perfectHits.put(attacker.getUniqueId(), streak);
+            // Резкий рывок перед ударом или слишком точное ведение цели в движении
+            if (angle < 9.0 && (Math.abs(deltaYaw - prevDelta) > 45.0 || deltaYaw > 2.5)) {
+                int streak = aimStreak.getOrDefault(attacker.getUniqueId(), 0) + 1;
+                aimStreak.put(attacker.getUniqueId(), streak);
 
-                int freezeLimit = getConfig().getInt("checks.aim.combo-freeze-threshold", 6);
-                if (streak >= freezeLimit) {
-                    // Микро-фриз читера
-                    attacker.setVelocity(new Vector(0, -0.15, 0));
-                    attacker.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, 12, 3, false, false));
-                    if (streak % 2 == 0) {
-                        flag(attacker, "AimBot (Streak " + streak + ")", getConfig().getInt("checks.aim.max-vl", 8));
-                    }
+                int lockLimit = getConfig().getInt("checks.killaura.aimlock-streak", 5);
+                if (streak >= lockLimit) {
+                    // Микро-фриз читера при подозрении
+                    attacker.setVelocity(new Vector(0, -0.2, 0));
+                    attacker.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, 15, 3, false, false));
+                    flag(attacker, "AimBot", "серия точных наводок x" + streak, maxAuraVl);
                 }
             } else {
-                perfectHits.put(attacker.getUniqueId(), 0);
+                aimStreak.put(attacker.getUniqueId(), Math.max(0, aimStreak.getOrDefault(attacker.getUniqueId(), 0) - 1));
             }
         }
     }
-
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onMove(PlayerMoveEvent event) {
         Player player = event.getPlayer();
 
-        // Если идет анимация бана — запрещаем двигаться по X и Z (только взлет от левитации)
+        // Блокировка движения по X/Z во время анимации казни HolyWorld
         if (punishing.contains(player.getUniqueId())) {
             Location from = event.getFrom();
             Location to = event.getTo();
@@ -153,7 +205,32 @@ public class NosmiAC extends JavaPlugin implements Listener {
 
         if (isExempt(player)) return;
 
-        // 4. Проверка AIR STUCK (зависание в воздухе)
+        Location from = event.getFrom();
+        Location to = event.getTo();
+        double dx = to.getX() - from.getX();
+        double dz = to.getZ() - from.getZ();
+        double horizSpeed = Math.sqrt(dx * dx + dz * dz);
+
+        // 5. NOSLOW (Быстрый бег во время еды, питья зелий, щита или натяжения лука)
+        if (getConfig().getBoolean("checks.noslow.enabled", true)) {
+            if (player.isHandRaised() || player.isBlocking()) {
+                boolean onGround = player.getLocation().clone().subtract(0, 0.2, 0).getBlock().getType().isSolid();
+                double maxUseSpeed = getConfig().getDouble("checks.noslow.max-speed-while-using", 0.16);
+                if (player.hasPotionEffect(PotionEffectType.SPEED)) {
+                    int amp = player.getPotionEffect(PotionEffectType.SPEED).getAmplifier() + 1;
+                    maxUseSpeed += amp * 0.045;
+                }
+
+                if (onGround && !player.isFlying() && !player.isGliding() && horizSpeed > maxUseSpeed) {
+                    event.setTo(from);
+                    flag(player, "NoSlow", String.format(Locale.US, "скорость %.2f при юзе", horizSpeed),
+                            getConfig().getInt("checks.noslow.max-vl", 5));
+                    return;
+                }
+            }
+        }
+
+        // 6. AIR STUCK (Зависание в воздухе без движения по Y)
         if (getConfig().getBoolean("checks.airstuck.enabled", true)) {
             if (player.isFlying() || player.isGliding() || player.isInWater() || player.isClimbing()
                     || player.isInsideVehicle() || player.hasPotionEffect(PotionEffectType.LEVITATION)
@@ -166,16 +243,17 @@ public class NosmiAC extends JavaPlugin implements Listener {
                     || player.getLocation().clone().subtract(0, 0.6, 0).getBlock().getType().isSolid();
 
             if (!onGround) {
-                double dy = Math.abs(event.getTo().getY() - event.getFrom().getY());
+                double dy = Math.abs(to.getY() - from.getY());
                 if (dy < 0.0005) {
                     int ticks = airStuckTicks.getOrDefault(player.getUniqueId(), 0) + 1;
                     airStuckTicks.put(player.getUniqueId(), ticks);
 
-                    int maxTicks = getConfig().getInt("checks.airstuck.max-air-ticks", 28);
+                    int maxTicks = getConfig().getInt("checks.airstuck.max-air-ticks", 22);
                     if (ticks >= maxTicks) {
                         airStuckTicks.put(player.getUniqueId(), 0);
                         event.setCancelled(true);
-                        flag(player, "AirStuck", getConfig().getInt("checks.airstuck.max-vl", 5));
+                        flag(player, "AirStuck", ticks + " тиков в воздухе",
+                                getConfig().getInt("checks.airstuck.max-vl", 4));
                     }
                 } else {
                     airStuckTicks.put(player.getUniqueId(), 0);
@@ -186,17 +264,17 @@ public class NosmiAC extends JavaPlugin implements Listener {
         }
     }
 
-    private void flag(Player player, String checkName, int maxVl) {
+    private void flag(Player player, String checkName, String info, int maxVl) {
         if (punishing.contains(player.getUniqueId())) return;
 
         Map<String, Integer> pVl = violations.computeIfAbsent(player.getUniqueId(), k -> new ConcurrentHashMap<>());
-        String baseKey = checkName.split(" ")[0];
-        int current = pVl.getOrDefault(baseKey, 0) + 1;
-        pVl.put(baseKey, current);
+        int current = pVl.getOrDefault(checkName, 0) + 1;
+        pVl.put(checkName, current);
 
         String alert = getConfig().getString("messages.alert", "")
                 .replace("%player%", player.getName())
                 .replace("%check%", checkName)
+                .replace("%info%", info)
                 .replace("%vl%", String.valueOf(current))
                 .replace("%max%", String.valueOf(maxVl));
 
@@ -216,14 +294,12 @@ public class NosmiAC extends JavaPlugin implements Listener {
         punishing.add(player.getUniqueId());
         violations.remove(player.getUniqueId());
 
-        // Заморозка + Левитация + Слепота
         player.setVelocity(new Vector(0, 0.25, 0));
         player.addPotionEffect(new PotionEffect(PotionEffectType.LEVITATION, 80, 2, false, false));
         player.addPotionEffect(new PotionEffect(PotionEffectType.BLINDNESS, 80, 1, false, false));
         player.getWorld().strikeLightningEffect(player.getLocation());
-                player.getWorld().playSound(player.getLocation(), Sound.ENTITY_WITHER_SPAWN, 1.0f, 1.0f);
+        player.getWorld().playSound(player.getLocation(), Sound.ENTITY_WITHER_SPAWN, 1.0f, 1.0f);
 
-        // Собираем все вещи игрока и разбрасываем в разные стороны
         List<ItemStack> allItems = new ArrayList<>();
         for (ItemStack item : player.getInventory().getContents()) {
             if (item != null && item.getType() != Material.AIR) {
@@ -246,7 +322,6 @@ public class NosmiAC extends JavaPlugin implements Listener {
             dropped.setPickupDelay(40);
         }
 
-        // Через 2.5 секунды полета и разлета лута — выдаем бан на 3 дня
         new BukkitRunnable() {
             @Override
             public void run() {
@@ -267,9 +342,13 @@ public class NosmiAC extends JavaPlugin implements Listener {
     public void onQuit(PlayerQuitEvent event) {
         UUID id = event.getPlayer().getUniqueId();
         airStuckTicks.remove(id);
-        perfectHits.remove(id);
+        aimStreak.remove(id);
         lastYaw.remove(id);
-        // Если читер ливнул прямо во время анимации казни — все равно баним!
+        lastDeltaYaw.remove(id);
+        lastTarget.remove(id);
+        lastHitTime.remove(id);
+        locationHistory.remove(id);
+
         if (punishing.remove(id)) {
             String cmd = getConfig().getString("punishment.ban-command", "tempban %player% 3d 1.0 [NOSMIAC]")
                     .replace("%player%", event.getPlayer().getName());
